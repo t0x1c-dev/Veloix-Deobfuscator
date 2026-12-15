@@ -5,10 +5,12 @@ from typing import Optional
 
 from .decoders import (
     DecodedConstant,
+    TableCipher,
     collect_candidate_literals,
     decode_constants,
     decode_table_literals,
     detect_cipher_params,
+    detect_table_cipher,
     is_plain_ascii,
 )
 from .errors import DecodeError, FormatError
@@ -23,7 +25,7 @@ class DecodedSource:
     constants: list[DecodedConstant]
     alphabet: bytes
     packed: bytes
-    cipher_params: Optional[tuple[int, int, int]]
+    cipher_params: Optional[object]
     warnings: list[str]
 
 
@@ -107,6 +109,86 @@ def collect_cipher_param_groups(source: str) -> list[tuple[int, int, int]]:
     return groups
 
 
+def _previous_numeric_assignments(text: str) -> dict[str, int]:
+    values = {}
+    value_pattern = r"(0[xX][0-9a-fA-F]+|0[bB][01]+|\d+)"
+    for match in re.finditer(r"\b([A-Za-z_]\w*\.s\d+)\s*=\s*" + value_pattern + r"\s*;", text):
+        try:
+            values[match.group(1)] = parse_int(match.group(2))
+        except ValueError:
+            continue
+    return values
+
+
+def collect_table_cipher_candidates(source: str) -> list[TableCipher]:
+    tables = []
+    literal = re.compile(r"\b([A-Za-z_]\w*\.s\d+)\s*=\s*\{([^{}]*)\}")
+    for match in literal.finditer(source):
+        items = [item.strip() for item in match.group(2).split(",") if item.strip()]
+        if len(items) < 8:
+            continue
+        values = _previous_numeric_assignments(source[:match.start()])
+        numbers = []
+        ok = True
+        for item in items:
+            if not re.fullmatch(r"[A-Za-z_]\w*\.s\d+", item) or item not in values:
+                ok = False
+                break
+            number = values[item]
+            if not 0 <= number <= 255:
+                ok = False
+                break
+            numbers.append(number)
+        if not ok or len(set(numbers)) < 4:
+            continue
+        table = tuple(numbers)
+        if all(existing.table != table for existing in tables):
+            tables.append(table)
+    if not tables:
+        return []
+    value_pattern = r"(0[xX][0-9a-fA-F]+|0[bB][01]+|\d+)"
+    multipliers = []
+    multiply = re.compile(
+        r"\b([A-Za-z_]\w*\.s\d+)\s*=\s*" + value_pattern
+        + r"\s*;\s*[A-Za-z_]\w*\.s\d+\s*=\s*[A-Za-z_]\w*\.s\d+\s*\*\s*\1\b"
+    )
+    for match in multiply.finditer(source):
+        try:
+            value = parse_int(match.group(2))
+        except ValueError:
+            continue
+        if 1 <= value <= 255 and value not in multipliers:
+            multipliers.append(value)
+    if not multipliers:
+        multipliers = list(range(1, 17))
+    indices = []
+    lookup = re.compile(
+        r"\b([A-Za-z_]\w*\.s\d+)\s*=\s*" + value_pattern
+        + r"\s*;\s*[A-Za-z_]\w*\.s\d+\s*=\s*[A-Za-z_]\w*\.s\d+\s*\[\s*\1\s*\]"
+    )
+    for match in lookup.finditer(source):
+        try:
+            value = parse_int(match.group(2))
+        except ValueError:
+            continue
+        if value not in indices:
+            indices.append(value)
+    candidates = []
+    for table in tables[:4]:
+        initials = []
+        for index in indices:
+            if 1 <= index <= len(table):
+                initial = table[index - 1]
+                if initial not in initials:
+                    initials.append(initial)
+        if table[-1] not in initials:
+            initials.append(table[-1])
+        for multiplier in multipliers[:4]:
+            for initial in initials[:4]:
+                candidates.append(TableCipher(table, multiplier, initial))
+    return candidates
+
+
 def decode_source(source: str) -> DecodedSource:
     if not looks_like_veloix(source):
         raise FormatError("input is not a recognizable VELOIX-protected Lua file")
@@ -137,12 +219,22 @@ def decode_source(source: str) -> DecodedSource:
             candidates = collect_cipher_candidates(source)
             cipher_params = detect_cipher_params(raw_entries, candidates)
         if cipher_params is None:
+            cipher_params = detect_table_cipher(
+                raw_entries, collect_table_cipher_candidates(source)
+            )
+        if cipher_params is None:
             raise DecodeError(
                 "constant table contains encrypted entries but cipher parameters could not be determined"
             )
-        warnings.append(
-            "derived constant cipher parameters from source constants: %s" % (cipher_params,)
-        )
+        if isinstance(cipher_params, TableCipher):
+            warnings.append(
+                "derived table cipher parameters from source constants: table=%s multiplier=%d initial=%d"
+                % (list(cipher_params.table), cipher_params.multiplier, cipher_params.initial)
+            )
+        else:
+            warnings.append(
+                "derived constant cipher parameters from source constants: %s" % (cipher_params,)
+            )
     constants = decode_constants(raw_entries, cipher_params)
     invalid = [item for item in constants if not item.valid_text]
     if invalid:

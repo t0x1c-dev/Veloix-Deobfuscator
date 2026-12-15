@@ -4,7 +4,7 @@ import re
 from typing import Optional
 
 from . import lua_ast
-from .decoders import DecodedConstant, cipher_decode, fix_text
+from .decoders import DecodedConstant, decrypt_cipher, fix_text
 from .detection import DecodedSource, decode_source, discover_root, discover_table_name, looks_like_veloix
 from .errors import FormatError, ParseError, UnsupportedFeature
 from .lua_ast import norm_stmt
@@ -42,6 +42,36 @@ class VeloixProgram:
     fn_cells: dict[int, list[str]]
     warnings: list[str]
     main_entry: Optional[int] = None
+
+
+def discover_handler_params(source: str, table_name: str) -> tuple[str, ...]:
+    tokens = tokenize(source)
+    counts = {}
+    total = len(tokens)
+    for i in range(total - 8):
+        if (
+            tokens[i][1] == "["
+            and tokens[i + 1][1] == table_name
+            and tokens[i + 2][1] == "["
+            and tokens[i + 3][0] == "num"
+            and tokens[i + 4][1] == "]"
+            and tokens[i + 5][1] == "]"
+            and tokens[i + 6][1] == "="
+            and tokens[i + 7][0] == "kw"
+            and tokens[i + 7][1] == "function"
+            and tokens[i + 8][1] == "("
+        ):
+            j = i + 9
+            params = []
+            while j < total and tokens[j][1] != ")":
+                if tokens[j][0] == "name":
+                    params.append(tokens[j][1])
+                j += 1
+            key = tuple(params)
+            counts[key] = counts.get(key, 0) + 1
+    if not counts:
+        return ()
+    return max(counts.items(), key=lambda item: (item[1], item[0]))[0]
 
 
 def extract_handlers(source: str, table_name: str) -> dict[int, HandlerRecord]:
@@ -104,6 +134,25 @@ def extract_handlers(source: str, table_name: str) -> dict[int, HandlerRecord]:
     return handlers
 
 
+def _resolve_register_table(raw: str, name: str, limit: Optional[int] = None) -> Optional[str]:
+    if limit is None:
+        limit = len(raw)
+    matches = list(re.finditer(r"\b" + re.escape(name) + r"\s*=\s*", raw[:limit]))
+    for match in reversed(matches):
+        start = match.end()
+        if start >= len(raw) or raw[start] != "{":
+            continue
+        depth = 0
+        for position in range(start, len(raw)):
+            if raw[position] == "{":
+                depth += 1
+            elif raw[position] == "}":
+                depth -= 1
+                if depth == 0:
+                    return raw[start:position + 1]
+    return None
+
+
 def extract_closures(handlers: dict[int, HandlerRecord], table_name: str) -> list[ClosureSpec]:
     configure_kdi_name(table_name)
     from . import lua_parser
@@ -114,8 +163,13 @@ def extract_closures(handlers: dict[int, HandlerRecord], table_name: str) -> lis
     for index in sorted(handlers):
         raw = handlers[index].raw
         for match in pattern.finditer(raw):
-            entry = int(match.group(2))
-            closures.append(ClosureSpec(home=index, entry=entry, upvalues=match.group(1)))
+            entry = int(match.group(5))
+            upvalues = match.group(4)
+            if not upvalues.startswith("{"):
+                resolved = _resolve_register_table(raw, upvalues, match.start())
+                if resolved is not None:
+                    upvalues = resolved
+            closures.append(ClosureSpec(home=index, entry=entry, upvalues=upvalues))
     return closures
 
 
@@ -180,7 +234,7 @@ def build_fn_cells(
                 continue
             cells = []
             for position, item in enumerate(split_ups(closure.upvalues)):
-                match = re.fullmatch(r"U\[(.+)\]", item.strip())
+                match = re.fullmatch(r"[A-Za-z_]\w*\[(.+)\]", item.strip())
                 if match:
                     try:
                         parent_index = parse_int(match.group(1))
@@ -288,9 +342,9 @@ def detect_main_entry(
             targets = [int(value) for value in re.findall(r"goto H_(\d+)", line)]
             for target in targets:
                 if target in root_handlers and target != root_entry:
+                    reachable_size = len(compute_reachable(target, handlers))
                     low = (printed_text + " " + line).lower()
                     preference = 1 if any(word in low for word in success_words) else 0
-                    reachable_size = len(compute_reachable(target, handlers))
                     candidates.append((preference, reachable_size, index, target))
     if candidates:
         candidates.sort(reverse=True)
@@ -327,12 +381,15 @@ def analyze_program(source: str, main_entry: Optional[int] = None) -> VeloixProg
     lua_parser_name = table_name
     lua_ast.KDI_NAME = lua_parser_name
     configure_kdi_name(lua_parser_name)
+    handler_params = discover_handler_params(source, table_name)
+    if len(handler_params) >= 6:
+        lua_ast.configure_names(handler_params[0], handler_params[1], handler_params[2], handler_params[3])
     cipher_params = decoded.cipher_params
 
     def decrypt_literal(data: bytes) -> bytes:
         if cipher_params is None:
             return data
-        return fix_text(cipher_decode(data, *cipher_params))
+        return fix_text(decrypt_cipher(data, cipher_params))
 
     lua_ast.configure(
         decoded.raw_entries,

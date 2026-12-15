@@ -38,7 +38,7 @@ Try the included sample:
 python main.py examples/sample_input.lua -o output.lua
 ```
 
-The reference result is available at [`examples/sample_output.lua`](examples/sample_output.lua).
+Reference results are available at [`examples/sample_output.lua`](examples/sample_output.lua) and [`examples/sample2_output.lua`](examples/sample2_output.lua).
 
 ## Usage
 
@@ -67,10 +67,10 @@ python main.py INPUT.lua [OPTIONS]
 VELOIX is a Lua source virtualizer. Protected files contain an encoded constant table, a handler table that implements a register VM, a root wrapper, and closure wrappers for Lua functions. The deobfuscator reverses these layers:
 
 1. **Detect the format** (`veloix/detection.py`): find VELOIX markers and extract the constant-table name, root entry and root global names.
-2. **Decode constants** (`veloix/decoders.py`): decode the per-file base85 alphabet, unpack the base91-like payload, parse the length-prefixed container, and decrypt encrypted entries with the file's byte cipher.
-3. **Recover the cipher** (`veloix/detection.py`): read startup assignments to VM cells, verify candidate parameters by text quality, and fall back to a permutation search when needed.
+2. **Decode constants** (`veloix/decoders.py`): decode the per-file base85 alphabet, unpack the base91-like payload, parse the length-prefixed container, and decrypt encrypted entries with the file's byte cipher (three-parameter incremental cipher or 16-byte table cipher).
+3. **Recover the cipher** (`veloix/detection.py`): read startup assignments to VM cells or the cipher handler's table/multiplier/initial-value constants, verify candidate parameters by text quality, and fall back to a permutation search when needed.
 4. **Extract the VM** (`veloix/vm_model.py`): find handlers, closure wrappers, upvalue cells and the handlers owned by each function.
-5. **Select the main entry**: look for the success path after the bootstrap code. If no success path is found, use the root entry. Use `--main-entry` to override this choice.
+5. **Select the main entry**: follow the success path after the anti-tamper bootstrap and start from its target handler. The checker functions, decoy branches and bootstrap code before that target are left out of the output. If no success path is found, use the root entry. Use `--main-entry` to override this choice.
 6. **Lift handlers** (`veloix/vm_lifting.py`): parse handler bodies, resolve registers, cells, globals and constants, and produce intermediate goto-based blocks.
 7. **Analyze and prune** (`veloix/vm_analysis.py`): keep code reachable from the main entry, remove dead register stores with liveness analysis, and clean up the lifted text.
 8. **Reconstruct Luau** (`veloix/reconstruction.py`): turn control-flow graphs into `if`/`elseif`/`else`, `while`, numeric `for` and generic `for` blocks, rename live variables and render the result.
@@ -107,7 +107,9 @@ veloix_deobfuscator/
 │   └── test_sample.py
 ├── examples/
 │   ├── sample_input.lua        Research sample
-│   └── sample_output.lua       Reference rebuilt output
+│   ├── sample_output.lua       Reference rebuilt output
+│   ├── sample2_input.lua       L14 sample with table cipher and anti-tamper gate
+│   └── sample2_output.lua      Cleaned L14 output
 ├── docs/
 │   ├── FORMAT.md               Reverse-engineered format notes
 │   └── LIMITATIONS.md          Limitations and unsupported features
@@ -121,26 +123,30 @@ veloix_deobfuscator/
 
 - Rejects plain Lua and recognizes VELOIX-protected input.
 - Decodes custom base85 alphabets, base91-like payloads, length-prefixed containers and encrypted constant entries.
+- Supports both the three-parameter incremental cipher and the 16-byte table cipher variant.
 - Finds cipher parameters from the file and repairs multi-layer text encoding artifacts.
-- Extracts handlers, closures, upvalue cells and function ownership dynamically.
+- Extracts handlers, closures, upvalue cells and function ownership dynamically, including renamed handler parameters and closure wrapper locals.
+- Starts at the success-path target, so anti-tamper checker functions, decoys and bootstrap code are removed from the output.
 - Rebuilds `if`/`elseif`/`else`, `while`, numeric `for`, generic `for` and function declarations.
 - Removes dead stores, empty blocks and unreachable handlers.
 - Produces valid Luau for the included sample; the reference output compiles with `luau-compile --null`.
 - Handles synthetic fixtures with different alphabets, cipher parameters, payload lengths, table sizes, closure layouts and bootstrap layouts without code changes.
+- Produces a clean payload-only output for both the research sample and the L14 table-cipher gate sample.
 
 ### Inferred behavior
 
-- Main-entry selection looks for the success `print` path after the bootstrap code. If the bootstrap layout is different, the tool uses the root entry. Use `--main-entry` when the correct entry is known.
+- Main-entry selection looks for the success `print` path after the bootstrap code, including a leaf target that prints its own payload. If the bootstrap layout is different, the tool uses the root entry. Use `--main-entry` when the correct entry is known.
 - Cipher parameters are read from startup cell assignments and checked by text quality, with a permutation fallback. A file that builds the cipher another way can fail with a `DecodeError`.
-- Wrapper discovery follows the VELOIX template shape seen in protected files. The constant-table name is discovered dynamically, but wrapper variable names are expected to follow that template.
+- Wrapper discovery follows the VELOIX template shape seen in protected files. The constant-table name, handler parameter names and closure wrapper locals are discovered dynamically, but the overall wrapper structure is expected to match the template.
 
 ### Known limitations
 
 - Original variable, function and parameter names are not recovered. Output uses generated names such as `vN`, `fnN`, `fns.fnN`, `tN` and loop names.
 - The tool only performs static analysis. It does not run the protected file or verify runtime behavior.
-- VELOIX variants that change the handler instruction set, wrapper structure, encryption scheme or container format may fail.
+- VELOIX variants that change the handler instruction set, wrapper structure, encryption scheme or container format may fail; a future new cipher would need a matching decoder.
 - Handlers that use Lua syntax outside the supported parser subset can be skipped with a warning.
 - Complex control flow with multiple loop exits or irreducible branches can produce warnings or an approximate structure. Always review the output.
+- Anti-tamper and decoy code is removed through success-path entry selection. If a future build hides its real payload in an unrecognized bootstrap layout, use `--main-entry` to choose the correct root handler.
 - Code loaded at runtime through `loadstring` or remote URLs is not followed.
 - Decoded constants that are not readable text remain raw and are reported in warnings.
 
@@ -154,7 +160,7 @@ Run the test suite from the project folder:
 python -m unittest discover -s tests -v
 ```
 
-The tests cover decoding, parsing, the VM model, the command line, malformed inputs, synthetic fixtures and the full research sample. The Luau compile check is skipped automatically when `luau-compile` is not installed.
+The tests cover decoding, parsing, the VM model, the command line, malformed inputs, synthetic fixtures and both real samples. The Luau compile check is skipped automatically when `luau-compile` is not installed.
 
 ## License and header
 

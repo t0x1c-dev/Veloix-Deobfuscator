@@ -12,18 +12,22 @@ from tests.fixture_builder import (
     make_alphabet,
 )
 from veloix.decoders import (
+    TableCipher,
     cipher_decode,
     collect_candidate_literals,
     decode_base85,
     decode_base91,
     decode_constants,
     decode_table_literals,
+    decrypt_cipher,
     detect_cipher_params,
+    detect_table_cipher,
     fix_text,
     is_plain_ascii,
     lua_unescape,
     parse_constant_container,
     score_text_bytes,
+    table_cipher_decode,
 )
 from veloix.detection import collect_cipher_candidates, decode_source, discover_root, discover_table_name, looks_like_veloix
 from veloix.errors import DecodeError, FormatError
@@ -86,6 +90,43 @@ class DecoderTests(unittest.TestCase):
     def test_cipher_detection_rejects_wrong_candidates(self):
         raw = encrypt_bytes(b"some text value", 12, 34, 56)
         self.assertIsNone(detect_cipher_params([raw], [1, 2, 3]))
+
+    def test_table_cipher_roundtrip_and_detection(self):
+        table = (74, 112, 239, 18, 182, 35, 249, 116, 227, 234, 142, 37, 68, 120, 112, 81)
+        multiplier = 7
+        initial = 81
+
+        def encrypt(text):
+            raw = bytearray()
+            previous = initial
+            for index, value in enumerate(text.encode("utf-8"), 1):
+                key = (table[(index - 1) % len(table)] + index * multiplier + previous) & 255
+                raw.append(((value ^ key) + key) & 255)
+                previous = raw[-1]
+            return bytes(raw)
+
+        texts = [
+            "Players",
+            "RunService",
+            "TeleportService",
+            "MarketplaceService",
+            "DistanceFactor",
+            "Veloix119",
+            "detected by Veloix",
+        ] + ["entry_%02d_value_ABCDEFGHIJKLMNOPQRSTUVWXYZ" % index for index in range(20)]
+        raws = [encrypt(text) for text in texts]
+        entries = [b"plain"] + raws
+        self.assertEqual(table_cipher_decode(raws[0], table, multiplier, initial), texts[0].encode("utf-8"))
+        chosen = TableCipher(table=table, multiplier=multiplier, initial=initial)
+        wrong = TableCipher(table=table, multiplier=5, initial=initial)
+        detected = detect_table_cipher(entries, [wrong, chosen])
+        self.assertEqual(detected, chosen)
+        self.assertEqual(decrypt_cipher(raws[0], chosen), texts[0].encode("utf-8"))
+        constants = decode_constants(entries, chosen)
+        self.assertEqual(constants[1].value, texts[0].encode("utf-8"))
+        self.assertTrue(constants[1].encrypted)
+        self.assertEqual(constants[0].value, b"plain")
+        self.assertFalse(constants[0].encrypted)
 
     def test_text_score_and_repair(self):
         self.assertGreater(score_text_bytes(b"plain text"), 0.9)

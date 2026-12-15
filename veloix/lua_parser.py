@@ -11,7 +11,26 @@ def parse_int(txt):
 
 
 def split_ups(ups):
-    return re.findall(r'U\[[^\]]+\]|\{\}', ups)
+    text = ups.strip()
+    if text.startswith('{') and text.endswith('}'):
+        text = text[1:-1]
+    items = []
+    depth = 0
+    current = []
+    for ch in text:
+        if ch == '{':
+            depth += 1
+        elif ch == '}':
+            depth -= 1
+        if ch == ',' and depth == 0:
+            items.append(''.join(current).strip())
+            current = []
+        else:
+            current.append(ch)
+    tail = ''.join(current).strip()
+    if tail:
+        items.append(tail)
+    return [item for item in items if item]
 
 
 KDI_NAME = '_KDI'
@@ -22,8 +41,10 @@ def configure_kdi_name(name):
     global KDI_NAME, VMC_RE
     KDI_NAME = name
     VMC_RE = re.compile(
-        r'function\(\.\.\.\)local H,G,S;H=\{\};H\.s1=\{\.\.\.\};S=\{((?:[^{}]|\{[^{}]*\})*)\};'
-        r'G=' + re.escape(name) + r'\[(\d+)\];while G do G=X\[G\]\(H,S,B,R,P,X\)end;return R\(H\.s0\)end')
+        r'function\(\.\.\.\)local ([A-Za-z_]\w*),([A-Za-z_]\w*),([A-Za-z_]\w*);\1=\{\};\1\.s1=\{\.\.\.\};'
+        r'\3=(\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*);'
+        r'\2=' + re.escape(name) + r'\[(\d+)\];while \2 do \2=[A-Za-z_]\w*\[\2\]\([^)]*\)end;'
+        r'return [A-Za-z_]\w*\(\1\.s0\)end')
 
 
 BINOPS = [
@@ -246,7 +267,7 @@ class Parser:
                 raw = self.text[self.t[self.i][2]:self.t[end][2] + 3]
                 mm = VMC_RE.fullmatch(raw) if VMC_RE is not None else None
                 if mm:
-                    node = ('vmclosure', int(mm.group(2)), split_ups(mm.group(1)))
+                    node = ('vmclosure', int(mm.group(5)), split_ups(mm.group(4)))
                 else:
                     node = ('rawfunc', raw)
                 self.i = end + 1

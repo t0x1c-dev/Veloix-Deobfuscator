@@ -12,6 +12,10 @@ KDI_TEXT = {}
 FN_CELLS = {}
 STRING_DECRYPT = None
 KDI_NAME = "_KDI"
+FRAME_NAME = "_"
+CELLS_NAME = "U"
+ENV_NAME = "B"
+UNPACK_NAME = "R"
 
 
 def configure(kdi_table, kdi_text, fn_cells, string_decrypt=None):
@@ -20,6 +24,14 @@ def configure(kdi_table, kdi_text, fn_cells, string_decrypt=None):
     KDI_TEXT = kdi_text
     FN_CELLS = fn_cells
     STRING_DECRYPT = string_decrypt
+
+
+def configure_names(frame, cells, env, unpack):
+    global FRAME_NAME, CELLS_NAME, ENV_NAME, UNPACK_NAME
+    FRAME_NAME = frame
+    CELLS_NAME = cells
+    ENV_NAME = env
+    UNPACK_NAME = unpack
 
 
 def decrypt_string_bytes(data):
@@ -177,7 +189,7 @@ def norm(e, fentry):
     if k == 'bin':
         return ('bin', e[1], norm(e[2], fentry), norm(e[3], fentry))
     if k == 'field':
-        if e[1] == ('var', '_'):
+        if e[1] == ('var', FRAME_NAME):
             mm = REG_RE.match(e[2])
             if mm:
                 return ('reg', int(mm.group(1)))
@@ -193,7 +205,7 @@ def norm(e, fentry):
                 return ('str', data) if kind == 'plain' else ('kstr', data)
             return ('var', KDI_NAME + '[%d]' % n)
 
-        if obj[0] == 'idx' and obj[1] == ('var', 'U') and obj[2][0] == 'num':
+        if obj[0] == 'idx' and obj[1] == ('var', CELLS_NAME) and obj[2][0] == 'num':
             kk = obj[2][1]
             if key == ('num', 1):
                 cells = FN_CELLS.get(fentry, [])
@@ -201,8 +213,17 @@ def norm(e, fentry):
                     return ('cell', cells[kk - 1])
                 return ('cellref', kk)
             return ('cellidx', kk, key)
+        if obj in (('cell',),) or (isinstance(obj, tuple) and obj and obj[0] in ('cell', 'cellref')):
+            if key == ('num', 1):
+                return obj
+        if obj == ('var', CELLS_NAME) and key[0] == 'num':
+            kk = key[1]
+            cells = FN_CELLS.get(fentry, [])
+            if isinstance(kk, int) and 1 <= kk <= len(cells):
+                return ('cell', cells[kk - 1])
+            return ('cellref', kk)
 
-        if obj == ('var', 'B'):
+        if obj == ('var', ENV_NAME):
             if key[0] == 'str':
                 try:
                     name = key[1].decode('ascii')
@@ -215,7 +236,7 @@ def norm(e, fentry):
     if k == 'call':
         fn = norm(e[1], fentry)
         args = [norm(a, fentry) for a in e[2]]
-        if fn == ('var', 'R'):
+        if fn == ('var', UNPACK_NAME):
             if len(args) == 1:
                 return simplify(('unpack', args[0]))
             return ('unpackm', args)

@@ -261,7 +261,9 @@ class Lifter:
                         else:
                             self.set_reg(n, val)
                 elif tgt[0] in ('cell', 'cellref'):
-                    cellname = tgt[1] if tgt[0] == 'cell' else ('U[%s][1]' % tgt[1])
+                    cellname = tgt[1] if tgt[0] == 'cell' else ('cellref_%s' % tgt[1])
+                    if val[0] == 'table' and len(val[1]) == 1 and val[1][0][0] == 'item':
+                        val = val[1][0][1]
                     self.lines.append('%s = %s' % (cellname, tostr(val)))
                 elif tgt[0] == 'field':
                     base = self.resolve(tgt[1])

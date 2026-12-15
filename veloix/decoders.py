@@ -3,6 +3,13 @@ from dataclasses import dataclass
 from typing import Iterable, Optional, Sequence, Tuple
 
 
+@dataclass(frozen=True)
+class TableCipher:
+    table: Tuple[int, ...]
+    multiplier: int
+    initial: int
+
+
 @dataclass
 class DecodedConstant:
     index: int
@@ -221,6 +228,56 @@ def cipher_decode(raw: bytes, first: int, step: int, initial: int) -> bytes:
     return bytes(out)
 
 
+def table_cipher_decode(raw: bytes, table: Sequence[int], multiplier: int, initial: int) -> bytes:
+    out = bytearray()
+    previous = initial
+    size = len(table)
+    for index, value in enumerate(raw, 1):
+        key = (table[(index - 1) % size] + index * multiplier + previous) & 0xFF
+        out.append(((value - key) & 0xFF) ^ key)
+        previous = value
+    return bytes(out)
+
+
+def decrypt_cipher(raw: bytes, params) -> bytes:
+    if isinstance(params, TableCipher):
+        return table_cipher_decode(raw, params.table, params.multiplier, params.initial)
+    return cipher_decode(raw, *params)
+
+
+def score_table_cipher(entries: Sequence[bytes], table: Sequence[int], multiplier: int, initial: int) -> float:
+    total = 0.0
+    count = 0
+    for raw in entries:
+        if is_plain_ascii(raw):
+            continue
+        decoded = fix_text(table_cipher_decode(raw, table, multiplier, initial))
+        score = score_text_bytes(decoded)
+        if score < 0:
+            return -1.0
+        total += score
+        count += 1
+    if count == 0:
+        return -1.0
+    return total / count
+
+
+def detect_table_cipher(entries: Sequence[bytes], candidates: Sequence[TableCipher]) -> Optional[TableCipher]:
+    encrypted = [raw for raw in entries if not is_plain_ascii(raw)]
+    if not encrypted or not candidates:
+        return None
+    best = None
+    best_score = -1.0
+    for candidate in candidates:
+        score = score_table_cipher(encrypted, candidate.table, candidate.multiplier, candidate.initial)
+        if score > best_score:
+            best_score = score
+            best = candidate
+    if best is None or best_score < 0.9:
+        return None
+    return best
+
+
 def score_cipher_params(entries: Sequence[bytes], first: int, step: int, initial: int) -> float:
     total = 0.0
     count = 0
@@ -341,7 +398,7 @@ def fix_text(data: bytes) -> bytes:
     return text.rstrip('\x00').encode('utf-8')
 
 
-def decode_constants(entries: Sequence[bytes], cipher_params: Optional[Tuple[int, int, int]]) -> list[DecodedConstant]:
+def decode_constants(entries: Sequence[bytes], cipher_params) -> list[DecodedConstant]:
     result = []
     for index, raw in enumerate(entries, 1):
         if is_plain_ascii(raw):
@@ -350,7 +407,7 @@ def decode_constants(entries: Sequence[bytes], cipher_params: Optional[Tuple[int
         value = raw
         encrypted = False
         if cipher_params is not None:
-            decoded = fix_text(cipher_decode(raw, *cipher_params))
+            decoded = fix_text(decrypt_cipher(raw, cipher_params))
             if score_text_bytes(decoded) >= 0.85:
                 value = decoded
                 encrypted = True

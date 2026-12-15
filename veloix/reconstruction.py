@@ -178,7 +178,21 @@ def negate_cond(cond):
 def simplify_cond(cond):
     cond = cond.strip()
     cond = re.sub(r'(?<![A-Za-z0-9_])not\s+not\s+', '', cond)
-    cond = re.sub(r'\(\s*([A-Za-z_][\w.:\[\]]*)\s*\)', r'\1', cond)
+    cond = re.sub(r'(?<![A-Za-z0-9_)\]\.])\(\s*([A-Za-z_][\w.:\[\]]*)\s*\)', r'\1', cond)
+    while cond.startswith('(') and cond.endswith(')'):
+        depth = 0
+        ok = True
+        for i, c in enumerate(cond):
+            if c == '(':
+                depth += 1
+            elif c == ')':
+                depth -= 1
+                if depth == 0 and i != len(cond) - 1:
+                    ok = False
+                    break
+        if not ok:
+            break
+        cond = cond[1:-1].strip()
     return cond
 
 
@@ -544,12 +558,13 @@ class FuncStruct:
         backedges = [(h, t) for h in order for t in self.succ[h] if t in dom[h]]
         byh = defaultdict(set)
         for tail, hdr in backedges:
+            region = {n for n in order if hdr in dom.get(n, set())}
             ln = {hdr, tail}
             st = [tail]
             while st:
                 n = st.pop()
                 for p in self.preds.get(n, []):
-                    if p not in ln and p != hdr:
+                    if p in region and p not in ln and p != hdr:
                         ln.add(p)
                         st.append(p)
             byh[hdr].update(ln)
@@ -1439,7 +1454,9 @@ class Namer:
         for txt in texts:
 
             for tok in tokens_in(txt):
-                if re.fullmatch(r's\d+', tok) and tok != 's1' and tok not in seen_r:
+                if re.fullmatch(r's\d+', tok) and tok not in seen_r:
+                    if tok == 's1' and not any(re.match(r'^\s*s1 = ', txt) for txt in texts):
+                        continue
                     seen_r.add(tok)
                     order_regs.append(tok)
         reg_assigns = {}
@@ -1520,7 +1537,7 @@ class Namer:
                 if tok.startswith('cell_'):
                     return cells.get(tok, tok)
                 if re.fullmatch(r's\d+', tok):
-                    if tok == 's1':
+                    if tok == 's1' and tok not in reg_map:
                         return tok
                     return reg_map.get(tok, tok)
                 return tok
@@ -2206,10 +2223,11 @@ def emit_program(lifted, new_funcs, own, closures, fn_cells, out_path, root_entr
     if root_decls:
         lines.append('local ' + ', '.join(root_decls))
     root_kids = children.get(root_entry, [])
-    lines.append('local fns = {}')
-    for c in root_kids:
-        render_function(c, 0)
-        lines.append('')
+    if fn_names:
+        lines.append('local fns = {}')
+        for c in root_kids:
+            render_function(c, 0)
+            lines.append('')
     render_nodes(renamed_asts.get(root_entry, []), 0, lines)
 
     text = '\n'.join(lines).rstrip() + '\n'
